@@ -1,0 +1,76 @@
+name: Sync Strava Activities
+
+on:
+  schedule:
+    - cron: '0 5 * * *'  # Dagelijks om 05:00 UTC (07:00 NL)
+  workflow_dispatch:       # Handmatig triggeren
+
+jobs:
+  fetch-strava:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: claude/utmb-training-dashboard-bCNKe
+
+      - name: Fetch Strava activities
+        env:
+          STRAVA_CLIENT_ID: ${{ secrets.STRAVA_CLIENT_ID }}
+          STRAVA_CLIENT_SECRET: ${{ secrets.STRAVA_CLIENT_SECRET }}
+          STRAVA_REFRESH_TOKEN: ${{ secrets.STRAVA_REFRESH_TOKEN }}
+        run: |
+          set -e
+
+          # Refresh access token
+          TOKEN_RESPONSE=$(curl -s -X POST https://www.strava.com/oauth/token \
+            -d client_id="$STRAVA_CLIENT_ID" \
+            -d client_secret="$STRAVA_CLIENT_SECRET" \
+            -d grant_type=refresh_token \
+            -d refresh_token="$STRAVA_REFRESH_TOKEN")
+
+          ACCESS_TOKEN=$(echo "$TOKEN_RESPONSE" | jq -r '.access_token')
+
+          if [ "$ACCESS_TOKEN" = "null" ] || [ -z "$ACCESS_TOKEN" ]; then
+            echo "Failed to get access token"
+            echo "$TOKEN_RESPONSE"
+            exit 1
+          fi
+
+          # Fetch activities from April 6 2026 (training start)
+          AFTER=$(date -d '2026-04-06' +%s 2>/dev/null || echo "1775596800")
+
+          # Fetch up to 200 activities
+          curl -s "https://www.strava.com/api/v3/athlete/activities?per_page=200&after=$AFTER" \
+            -H "Authorization: Bearer $ACCESS_TOKEN" \
+            | jq '[.[] | {
+                id: .id,
+                name: .name,
+                date: .start_date_local,
+                type: .type,
+                distance: (.distance / 1000 * 10 | round / 10),
+                elevation: (.total_elevation_gain | round),
+                moving_time: .moving_time,
+                elapsed_time: .elapsed_time,
+                average_speed: .average_speed,
+                max_speed: .max_speed,
+                average_heartrate: .average_heartrate,
+                max_heartrate: .max_heartrate,
+                suffer_score: .suffer_score
+              }]' > strava-data.json
+
+          echo "Fetched $(jq length strava-data.json) activities"
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add strava-data.json
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "chore: update Strava activity data"
+            git push
+          fi
